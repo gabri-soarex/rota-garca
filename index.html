@@ -65,19 +65,33 @@
   .ghost{background:transparent;width:100%}
   svg{width:100%;height:auto;display:block;border-radius:10px;background:var(--bg)}
   .foot{color:var(--mut);font-size:12px;margin-top:6px}
+  .hd{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px}
+  .hd .sum{margin:0}
+  .hd button{min-height:40px;padding:6px 12px;font-size:13px;flex:none}
+  .urg{color:var(--warn);font-weight:700}
+  .stop .acts .on{background:var(--warnBg);color:var(--warn);border-color:var(--warn)}
+  .race .addr{font-size:26px}
+  .race .btn,.race button{min-height:68px;font-size:19px}
+  .race .ok.big{min-height:76px;font-size:21px}
+  .race .btns{grid-template-columns:1fr}
+  .depois{color:var(--mut);font-size:14px;margin:10px 0 2px;word-break:break-word}
+  #addcard textarea{min-height:70px}
+  #addcard .two{margin-top:8px}
+  #addstatus{margin-top:8px;font-size:14px;color:var(--mut)}
+  #addstatus.err{color:var(--err)}
 </style>
 </head>
 <body>
 <main>
   <h1>Rota das entregas <small>Garça-SP</small></h1>
 
-  <section class="card">
+  <section class="card" id="entrada">
     <button type="button" id="paste" class="primary">📋 Colar e calcular</button>
     <p class="hint">Copia a lista de endereços (pode ser direto do WhatsApp) e toca aqui. Eu limpo telefone, nome e emoji sozinho.</p>
 
     <label for="addr">Endereços (um por linha)</label>
     <textarea id="addr" placeholder="Rua Rio Branco 120&#10;Av. Brasil 450 - Centro&#10;-22.2101,-49.6502"></textarea>
-    <p class="hint">Não precisa colocar a cidade. Aceita também localização (-22.2101,-49.6502) ou link do Google Maps com coordenadas.</p>
+    <p class="hint">Não precisa colocar a cidade. Começa a linha com <b>!</b> se for urgente (vai primeiro). Aceita também localização (-22.2101,-49.6502) ou link do Google Maps com coordenadas.</p>
 
     <label for="start">Saindo de</label>
     <div class="row">
@@ -100,6 +114,18 @@
   </section>
 
   <div id="out" hidden></div>
+
+  <section class="card" id="addcard" hidden>
+    <h2>Adicionar entrega</h2>
+    <textarea id="addtxt" placeholder="Cola o endereço novo (um por linha). Começa com ! se for urgente"></textarea>
+    <div class="two">
+      <button type="button" id="addpaste">📋 Colar e adicionar</button>
+      <button type="button" id="addgo" class="primary">Adicionar</button>
+    </div>
+    <div id="addstatus" role="status"></div>
+  </section>
+
+  <div id="outList"></div>
 </main>
 
 <script>
@@ -317,6 +343,36 @@ function orOpt(S, path, fixedEnd){
   return any;
 }
 
+// "! Rua X 10" ou "urgente: Rua X 10" -> {urgent:true, text:"Rua X 10"}
+function parseUrgent(line){
+  const m = String(line).match(/^\s*(?:!+|urgente\b\s*[:\-]?)\s*(.*)$/i);
+  return m ? {urgent:true, text:m[1]} : {urgent:false, text:String(line)};
+}
+
+// em que posição da fila (0..order.length) é mais barato encaixar x; minPos = não encaixa antes disso
+function cheapestInsert(M, from, order, e, x, minPos){
+  let bestPos = order.length, bestD = Infinity;
+  for(let p = Math.min(minPos, order.length); p <= order.length; p++){
+    const prev = p === 0 ? from : order[p-1];
+    const next = p === order.length ? e : order[p];
+    const d = (prev !== null ? M[prev][x] : 0) + (next !== null ? M[x][next] : 0)
+            - ((prev !== null && next !== null) ? M[prev][next] : 0);
+    if(d < bestD - 1e-9){ bestD = d; bestPos = p; }
+  }
+  return bestPos;
+}
+
+// pending: paradas {idx, urgent}. Urgentes vão primeiro (na melhor ordem entre si); o resto se organiza a partir da última urgente.
+function planRoute(M, from, pending, e){
+  if(!pending.length) return [];
+  const urg = pending.filter(s => s.urgent), norm = pending.filter(s => !s.urgent);
+  const byIdx = {}; pending.forEach(s => { byIdx[s.idx] = s; });
+  const ou = urg.length ? optimize(M, from, urg.map(s => s.idx), norm.length ? null : e) : [];
+  const start = ou.length ? ou[ou.length-1] : from;
+  const on = norm.length ? optimize(M, start, norm.map(s => s.idx), e) : [];
+  return ou.concat(on).map(i => byIdx[i]);
+}
+
 function wazeLink(p){ return "https://waze.com/ul?ll=" + p.lat + "," + p.lon + "&navigate=yes&zoom=17"; }
 function mapsLink(p){ return "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + p.lat + "," + p.lon; }
 function mapsRoute(points, origin){
@@ -352,7 +408,7 @@ const LS = {
 
 let state = LS.get("rota_state2", null);
 const cache = LS.get("rota_cache", {});
-const prefs = Object.assign({nav:"waze", learn:true}, LS.get("rota_prefs", {}));
+const prefs = Object.assign({nav:"waze", learn:true, race:false}, LS.get("rota_prefs", {}));
 let gpsStart = null;     // só vale durante a sessão
 let useNom = true;
 
@@ -451,7 +507,7 @@ async function geocode(raw){
 
 // ---------- mapa de ruas (OSRM): tempo e distância reais entre as paradas ----------
 async function matrizRua(nodes){
-  if(nodes.length < 2) return null;
+  if(nodes.length < 2 || nodes.length > 100) return null;   // o servidor público aceita até 100 pontos
   const coords = nodes.map(n => n.lon.toFixed(6) + "," + n.lat.toFixed(6)).join(";");
   try{
     const opts = {};
@@ -469,6 +525,11 @@ function saveInputs(){
   LS.set("rota_inputs", {addr:$("addr").value, start:$("start").value, ret:$("ret").checked});
 }
 function saveState(){ LS.set("rota_state2", state); }
+
+function lerLinhas(raw){
+  return String(raw).split(/\n+/).map(parseUrgent)
+    .map(o => ({urgent:o.urgent, text:cleanLine(o.text)})).filter(o => o.text).slice(0, 60);
+}
 
 async function resolverSaida(){
   const st = $("start").value.trim();
@@ -489,7 +550,7 @@ async function calcular(){
   btn.disabled = true; $("paste").disabled = true;
   useNom = true;
   try{
-    const lines = $("addr").value.split(/\n+/).map(cleanLine).filter(Boolean).slice(0, 60);
+    const lines = lerLinhas($("addr").value);
     if(!lines.length){ setStatus("Cola os endereços aí em cima primeiro 😉"); return; }
     saveInputs();
 
@@ -497,9 +558,9 @@ async function calcular(){
     const found = [], failed = [];
     for(let i = 0; i < lines.length; i++){
       setStatus("Achando endereços… " + (i+1) + "/" + lines.length);
-      const g = await geocode(lines[i]);
-      if(g) found.push({id:uid(), text:lines[i], lat:g.lat, lon:g.lon, approx:!!g.approx, done:false});
-      else failed.push(lines[i]);
+      const g = await geocode(lines[i].text);
+      if(g) found.push({id:uid(), text:lines[i].text, lat:g.lat, lon:g.lon, approx:!!g.approx, done:false, urgent:lines[i].urgent});
+      else failed.push(lines[i].text);
     }
     if(saida.falhou) failed.unshift("(saída) " + $("start").value.trim());
 
@@ -520,9 +581,8 @@ async function calcular(){
     const mats = mergeMatrices(nodes, mm && mm.dur, mm && mm.dist);
 
     const ret = $("ret").checked;
-    const ord = optimize(mats.T, startIdx, found.map(f => f.idx), ret ? baseIdx : null);
-    const byIdx = {}; found.forEach(f => { byIdx[f.idx] = f; });
-    state = {v:2, nodes, startIdx, baseIdx, ret, road:!!mm, T:mats.T, K:mats.K, stops:ord.map(i => byIdx[i]), failed, seq:0};
+    const ord = planRoute(mats.T, startIdx, found, ret ? baseIdx : null);
+    state = {v:2, nodes, startIdx, baseIdx, ret, road:!!mm, T:mats.T, K:mats.K, stops:ord, failed, seq:0};
     saveState();
     setStatus(saida.semGps ? "Não peguei seu GPS, então comecei pela 1ª linha da lista." : "");
     render();
@@ -543,9 +603,7 @@ function recalcular(){
   const last = done[done.length-1];
   const from = last ? last.idx : state.startIdx;
   const end = state.ret ? state.baseIdx : null;
-  const byIdx = {}; pending.forEach(s => { byIdx[s.idx] = s; });
-  const ord = optimize(state.T, from, pending.map(s => s.idx), end);
-  state.stops = done.concat(ord.map(i => byIdx[i]));
+  state.stops = done.concat(planRoute(state.T, from, pending, end));
   saveState();
   render();
 }
@@ -565,6 +623,59 @@ async function entregar(s, irProxima){
   if(irProxima){
     const n = state.stops.find(x => !x.done);
     if(n) location.href = navLink(n);
+  }
+}
+
+function setAddStatus(t, erro){ const s = $("addstatus"); s.textContent = t || ""; s.className = erro ? "err" : ""; }
+
+// pedido novo no meio do caminho: acha o endereço e encaixa no ponto mais barato, sem mexer no que já foi entregue
+async function adicionar(raw){
+  if(!state) return;
+  $("addgo").disabled = true; $("addpaste").disabled = true;
+  useNom = true;
+  try{
+    const linhas = lerLinhas(raw);
+    if(!linhas.length){ setAddStatus("Cola o endereço novo primeiro 😉"); return; }
+    const found = [], failed = [];
+    for(let i = 0; i < linhas.length; i++){
+      setAddStatus("Achando endereço… " + (i+1) + "/" + linhas.length);
+      const g = await geocode(linhas[i].text);
+      if(g) found.push({id:uid(), text:linhas[i].text, lat:g.lat, lon:g.lon, approx:!!g.approx, done:false, urgent:linhas[i].urgent});
+      else failed.push(linhas[i].text);
+    }
+    if(!found.length){
+      setAddStatus("Não achei " + (failed.length > 1 ? "esses endereços" : "esse endereço") + " 😕 Confere como tá escrito.", true);
+      return;
+    }
+    found.forEach(f => { f.idx = state.nodes.length; state.nodes.push({lat:f.lat, lon:f.lon}); });
+    setAddStatus("Encaixando na rota…");
+    const mm = await matrizRua(state.nodes);
+    const mats = mergeMatrices(state.nodes, mm && mm.dur, mm && mm.dist);
+    state.T = mats.T; state.K = mats.K; state.road = !!mm;
+
+    const done = state.stops.filter(s => s.done).sort((a, b) => a.doneAt - b.doneAt);
+    let pending = state.stops.filter(s => !s.done);
+    const last = done[done.length-1];
+    const from = last ? last.idx : state.startIdx;
+    const end = state.ret ? state.baseIdx : null;
+    const urg = found.filter(f => f.urgent), norm = found.filter(f => !f.urgent);
+    if(urg.length) pending = planRoute(state.T, from, urg, null).concat(pending);
+    norm.forEach(f => {
+      const order = pending.map(s => s.idx);
+      pending.splice(cheapestInsert(state.T, from, order, end, f.idx, Math.min(1, order.length)), 0, f);
+    });
+    state.stops = done.concat(pending);
+    saveState();
+    $("addtxt").value = failed.join("\n");
+    setAddStatus(
+      "Adicionei " + found.length + (urg.length ? " (urgente vai primeiro)" : " e encaixei depois da parada atual") + "." +
+      (failed.length ? " Não achei: " + failed.join("; ") + " (deixei na caixa pra você corrigir)." : ""),
+      failed.length > 0);
+    render();
+  }catch(e){
+    setAddStatus(e.net ? "Sem conexão com o mapa. Tenta de novo." : "Deu ruim: " + e.message, true);
+  }finally{
+    $("addgo").disabled = false; $("addpaste").disabled = false;
   }
 }
 
@@ -593,10 +704,14 @@ function mapSVG(stops, start, next){
   return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Mapa esquemático da rota">' + g + '</svg>';
 }
 
+let addOpen = false;
+
 function render(){
-  const out = $("out");
-  if(!state || !state.stops || !state.stops.length){ out.hidden = true; out.innerHTML = ""; return; }
-  out.hidden = false;
+  const top = $("out"), rest = $("outList");
+  const has = !!(state && state.stops && state.stops.length);
+  $("entrada").hidden = !!(has && prefs.race);
+  if(!has){ top.hidden = true; top.innerHTML = ""; rest.innerHTML = ""; $("addcard").hidden = true; return; }
+  top.hidden = false;
   const stops = state.stops, nodes = state.nodes;
   const pending = stops.filter(s => !s.done);
   const lastDone = stops.filter(s => s.done).sort((a, b) => b.doneAt - a.doneAt)[0];
@@ -608,10 +723,35 @@ function render(){
   const next = pending[0];
   const approxN = pending.filter(s => s.approx).length;
   const startNode = state.startIdx !== null ? nodes[state.startIdx] : null;
-  let h = "";
+  const navNome = prefs.nav === "gmaps" ? "Google Maps" : "Waze";
+  $("addcard").hidden = prefs.race ? !addOpen : false;
 
-  h += '<section class="card"><p class="sum"><b>' + pending.length + '</b> de ' + stops.length + ' paradas faltando · ~<b>' + km.toFixed(1) + ' km</b> · ~' + fmtTempo(min) +
-       '<br><span class="foot">' + (state.road ? "Calculado pelas ruas, sem contar trânsito." : "Sem o mapa de ruas agora: estimei em linha reta, pode variar.") + '</span></p>';
+  // ----- modo corrida: só a próxima parada, botões grandes -----
+  if(prefs.race){
+    const feitas = stops.length - pending.length;
+    let h = '<section class="card next race">';
+    if(next){
+      const depois = pending.length > 1;
+      h += '<div class="tag">Parada ' + (feitas + 1) + ' de ' + stops.length + ' · faltam ' + pending.length + ' · ~' + km.toFixed(1) + ' km</div>' +
+        '<div class="addr">' + (next.urgent ? '<span class="urg">⚡ </span>' : "") + esc(next.text) + '</div>' +
+        (next.approx ? '<div class="box">Localização aproximada (só a rua).</div>' : "") +
+        '<div class="btns"><a class="btn pri" href="' + navLink(next) + '" target="_blank" rel="noopener">Navegar (' + navNome + ')</a></div>' +
+        '<button type="button" class="ok big" data-act="' + (depois ? "donenext" : "done") + '" data-id="' + next.id + '">' + (depois ? "Entregue ✓ e ir pra próxima" : "Entregue ✓") + '</button>' +
+        (depois ? '<div class="depois">Depois: ' + esc(pending[1].text) + '</div>' : "") +
+        '<div class="two">' + (depois ? '<button type="button" data-act="skip" data-id="' + next.id + '">Deixar pro final</button>' : "") +
+        '<button type="button" data-act="addtoggle">+ Adicionar entrega</button></div>';
+    }else{
+      h += '<div class="addr">Tudo entregue! 🎉</div><button type="button" class="primary" data-act="reset">Nova rota</button>';
+    }
+    h += '<button type="button" class="ghost" data-act="race" style="margin-top:8px">Sair do modo corrida</button></section>';
+    top.innerHTML = h; rest.innerHTML = "";
+    return;
+  }
+
+  let h = "";
+  h += '<section class="card"><div class="hd"><p class="sum"><b>' + pending.length + '</b> de ' + stops.length + ' paradas faltando · ~<b>' + km.toFixed(1) + ' km</b> · ~' + fmtTempo(min) +
+       '<br><span class="foot">' + (state.road ? "Calculado pelas ruas, sem contar trânsito." : "Sem o mapa de ruas agora: estimei em linha reta, pode variar.") + '</span></p>' +
+       '<button type="button" data-act="race">🏍️ Modo corrida</button></div>';
   if(state.failed && state.failed.length){
     h += '<div class="box"><b>Não achei ' + state.failed.length + ':</b><ul>' + state.failed.map(f => "<li>" + esc(f) + "</li>").join("") + '</ul>Corrige lá em cima e calcula de novo (os que já achei não buscam outra vez).</div>';
   }
@@ -623,7 +763,7 @@ function render(){
   if(next){
     const n = stops.indexOf(next) + 1;
     const depois = pending.length > 1;
-    h += '<section class="card next"><div class="tag">Próxima · parada ' + n + '</div><div class="addr">' + esc(next.text) + '</div>' +
+    h += '<section class="card next"><div class="tag">Próxima · parada ' + n + '</div><div class="addr">' + (next.urgent ? '<span class="urg">⚡ </span>' : "") + esc(next.text) + '</div>' +
       (next.approx ? '<div class="box">Localização aproximada (só a rua).</div>' : "") +
       '<div class="btns"><a class="btn pri" href="' + wazeLink(next) + '" target="_blank" rel="noopener">Abrir no Waze</a>' +
       '<a class="btn" href="' + mapsLink(next) + '" target="_blank" rel="noopener">Google Maps</a></div>' +
@@ -631,46 +771,75 @@ function render(){
       (depois ? '<div class="two"><button type="button" data-act="done" data-id="' + next.id + '">Só marcar entregue</button><button type="button" data-act="skip" data-id="' + next.id + '">Deixar pro final</button></div>' : "") +
       '</section>';
   }else{
-    h += '<section class="card next"><div class="addr">Tudo entregue! 🎉</div></section>';
+    h += '<section class="card next"><div class="addr">Tudo entregue! 🎉</div><button type="button" class="primary" data-act="reset">Nova rota</button></section>';
   }
+  top.innerHTML = h;
 
-  h += '<section class="card"><h2>Ordem das entregas</h2><ol>' + stops.map((s, i) =>
+  let r = '<section class="card"><h2>Ordem das entregas</h2><ol>' + stops.map((s, i) =>
     '<li class="stop' + (s.done ? " done" : "") + '"><span class="n">' + (i+1) + '</span>' +
-    '<div class="t">' + esc(s.text) + (s.approx ? "<small>aprox. (só a rua)</small>" : "") + '</div>' +
+    '<div class="t">' + (s.urgent ? '<span class="urg">⚡ </span>' : "") + esc(s.text) + (s.approx ? "<small>aprox. (só a rua)</small>" : "") + '</div>' +
     '<div class="acts"><a class="btn" href="' + wazeLink(s) + '" target="_blank" rel="noopener" aria-label="Waze">Waze</a>' +
+    (s.done ? "" : '<button type="button" class="' + (s.urgent ? "on" : "") + '" data-act="urgent" data-id="' + s.id + '" aria-label="Urgente">⚡</button>') +
     '<button type="button" data-act="' + (s.done ? "undo" : "done") + '" data-id="' + s.id + '" aria-label="' + (s.done ? "Desfazer" : "Marcar entregue") + '">' + (s.done ? "↺" : "✓") + '</button>' +
     '<button type="button" data-act="remove" data-id="' + s.id + '" aria-label="Tirar da lista">✕</button></div></li>'
   ).join("") + "</ol></section>";
 
   if(pending.length >= 2){
     const parts = chunk(pending, 10);
-    h += '<section class="card"><h2>Rota completa no Google Maps</h2><div class="links">';
+    r += '<section class="card"><h2>Rota completa no Google Maps</h2><div class="links">';
     parts.forEach((p, idx) => {
       const prev = idx === 0 ? (lastDone ? nodes[lastDone.idx] : null) : parts[idx-1][parts[idx-1].length-1];
       const a = stops.indexOf(p[0]) + 1, b = stops.indexOf(p[p.length-1]) + 1;
-      h += '<a class="btn" href="' + mapsRoute(p, prev) + '" target="_blank" rel="noopener">Paradas ' + a + ' a ' + b + '</a>';
+      r += '<a class="btn" href="' + mapsRoute(p, prev) + '" target="_blank" rel="noopener">Paradas ' + a + ' a ' + b + '</a>';
     });
-    h += '</div><p class="foot">O Google Maps aceita até 10 paradas por vez, por isso divide em partes. Sai da sua localização atual.</p>';
-    if(lastDone) h += '<button type="button" class="ghost" data-act="recalc" style="margin-top:8px">Recalcular a partir da última entrega</button>';
-    h += "</section>";
+    r += '</div><p class="foot">O Google Maps aceita até 10 paradas por vez, por isso divide em partes. Sai da sua localização atual.</p>';
+    if(pending.length >= 3 || lastDone) r += '<button type="button" class="ghost" data-act="recalc" style="margin-top:8px">Reorganizar as que faltam (a partir de onde parei)</button>';
+    r += "</section>";
   }
-  out.innerHTML = h;
+  rest.innerHTML = r;
 }
 
 // ---------- eventos ----------
-$("out").addEventListener("click", async e => {
+async function acoes(e){
   const b = e.target.closest("button[data-act]");
   if(!b || !state) return;
   const act = b.dataset.act;
   if(act === "recalc"){ recalcular(); return; }
+  if(act === "race"){
+    prefs.race = !prefs.race; LS.set("rota_prefs", prefs); render();
+    if(typeof scrollTo === "function") scrollTo(0, 0);
+    return;
+  }
+  if(act === "addtoggle"){ addOpen = !addOpen; render(); if(addOpen) $("addtxt").focus(); return; }
+  if(act === "reset"){
+    state = null; saveState(); addOpen = false;
+    $("addr").value = ""; saveInputs(); setStatus(""); setAddStatus("");
+    render();
+    return;
+  }
   const s = state.stops.find(x => x.id === b.dataset.id);
   if(!s) return;
   if(act === "done" || act === "donenext"){ await entregar(s, act === "donenext"); return; }
+  if(act === "urgent"){ s.urgent = !s.urgent; recalcular(); return; }
   if(act === "undo"){ s.done = false; delete s.doneAt; }
   else if(act === "remove"){ state.stops = state.stops.filter(x => x.id !== s.id); }
   else if(act === "skip"){ state.stops = state.stops.filter(x => x.id !== s.id).concat([s]); }
   saveState();
   render();
+}
+$("out").addEventListener("click", acoes);
+$("outList").addEventListener("click", acoes);
+
+$("addgo").addEventListener("click", () => adicionar($("addtxt").value));
+$("addpaste").addEventListener("click", async () => {
+  try{
+    const t = await navigator.clipboard.readText();
+    if(t && t.trim()){ $("addtxt").value = t; await adicionar(t); return; }
+    setAddStatus("A área de transferência tá vazia. Copia o endereço primeiro.");
+  }catch(e){
+    setAddStatus("O celular não deixou colar sozinho. Cola na caixa e toca em Adicionar.");
+    $("addtxt").focus();
+  }
 });
 
 $("go").addEventListener("click", calcular);
