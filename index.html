@@ -57,6 +57,9 @@
   .stop .n{flex:none;width:30px;height:30px;border-radius:50%;background:var(--acc);color:var(--accInk);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
   .stop .t{flex:1;min-width:0;word-break:break-word}
   .stop .t small{display:block;color:var(--warn);font-size:12px}
+  .stop .t small.found,.found{color:var(--mut);font-size:13px}
+  .next .found{margin:-6px 0 10px}
+  .box a{color:inherit;font-weight:600}
   .stop .acts{display:flex;gap:6px;flex:none}
   .stop .acts a,.stop .acts button{min-height:40px;padding:6px 10px;font-size:13px}
   .stop.done{opacity:.45}
@@ -159,14 +162,57 @@ function normalize(t){
     .replace(/^av\.?\s+/i, "Avenida ")
     .replace(/^(pç|pca|pc)\.?\s+/i, "Praça ")
     .replace(/^rod\.?\s+/i, "Rodovia ")
-    .replace(/^al\.?\s+/i, "Alameda ");
+    .replace(/^al\.?\s+/i, "Alameda ")
+    .replace(/^tr(?:av)?\.?\s+/i, "Travessa ")
+    .replace(/^estr?\.?\s+/i, "Estrada ")
+    // títulos abreviados no meio do nome (como o OpenStreetMap costuma escrever por extenso)
+    .replace(/\bdra\.?(?=\s)/gi, "Doutora")
+    .replace(/\bdr\.?(?=\s)/gi, "Doutor")
+    .replace(/\bprofa\.?(?=\s)/gi, "Professora")
+    .replace(/\bprof\.?(?=\s)/gi, "Professor")
+    .replace(/\bcel\.?(?=\s)/gi, "Coronel")
+    .replace(/\beng\.?(?=\s)/gi, "Engenheiro")
+    .replace(/\bpres\.?(?=\s)/gi, "Presidente")
+    .replace(/\bsto\.?(?=\s)/gi, "Santo")
+    .replace(/\bsta\.?(?=\s)/gi, "Santa")
+    .replace(/\bpe\.(?=\s)/gi, "Padre")
+    .replace(/\bd\.(?=\s)/gi, "Dom")
+    .replace(/\bcap\.(?=\s)/gi, "Capitão")
+    .replace(/\bten\.(?=\s)/gi, "Tenente")
+    .replace(/\bgen\.(?=\s)/gi, "General")
+    .replace(/\bmal\.(?=\s)/gi, "Marechal")
+    .replace(/\bdep\.(?=\s)/gi, "Deputado")
+    .replace(/\bsen\.(?=\s)/gi, "Senador")
+    .replace(/\bver\.(?=\s)/gi, "Vereador")
+    .replace(/\bcons\.(?=\s)/gi, "Conselheiro");
 }
 
 // "Rua X, 123 - Centro" -> {street:"Rua X", number:"123"}
+// Aceita "Rua X 123 Centro", "Rua X, nº 123", "Rua X 123A". Sem número (ou "s/n") devolve null.
 function splitNumber(t){
-  const m = t.match(/^(.*?)[,\s]+(?:n[º°o]\.?\s*)?(\d{1,5})(?:\s*[-,/].*)?$/i);
-  if(!m || !m[1].trim()) return null;
-  return {street: m[1].trim().replace(/[,\s-]+$/, ""), number: m[2]};
+  const NUM = "(?:n[º°o]\\.?\\s*)?(\\d{1,5})[a-z]?";
+  const tries = [
+    new RegExp("^(.+?),\\s*" + NUM + "(?=[\\s,/-]|$)", "i"),                       // Rua X, 120 ...
+    new RegExp("^(.*?)\\s+" + NUM + "\\s*(?:[-,/].*)?$", "i"),                     // Rua X 120   |   Rua X 120 - Centro
+    new RegExp("^(.*\\D)\\s+" + NUM + "\\s+(?!(?:de|do|da|dos|das)\\b)\\D.*$", "i") // Rua X 120 Centro
+  ];
+  for(const re of tries){
+    const m = t.match(re);
+    if(!m) continue;
+    const street = m[1].trim().replace(/[,\s-]+$/, "");
+    if(!street || /^(?:rua|avenida|travessa|alameda|pra[cç]a|rodovia|estrada)$/i.test(street)) continue;
+    return {street, number: m[2]};
+  }
+  return null;
+}
+
+// tira o tipo (Rua, Avenida...) e títulos (Doutor, Padre...) pra tentar de novo só com o nome
+function coreName(street){
+  const r = street
+    .replace(/^(?:rua|avenida|travessa|alameda|pra[cç]a|rodovia|estrada)\s+/i, "")
+    .replace(/\b(?:doutor|doutora|professor|professora|coronel|engenheiro|presidente|santo|santa|padre|dom|capit[aã]o|tenente|general|marechal|deputado|senador|vereador|conselheiro)\s+/gi, "")
+    .trim();
+  return r.length >= 3 ? r : "";
 }
 
 // tira lixo de mensagem de WhatsApp: emoji, telefone, CEP, "Obs:", numeração...
@@ -182,6 +228,8 @@ function cleanLine(raw){
     .replace(/^\s*(?:endere[cç]o|end\.?|local|entrega|destino)\s*:\s*/i, "")
     .replace(/\b(?:ref(?:er[eê]ncia)?|obs(?:erva[cç][aã]o)?|cliente|nome|tel|fone|whats(?:app)?|cel(?:ular)?|contato)\b\s*[:.\-].*$/i, " ")
     .replace(/\b\d{5}-?\d{3}\b/g, " ")
+    .replace(/[,\s]+(?:s\/n|s\.n\.?|sem n[uú]mero)(?=[\s,.-]|$)/gi, " ")
+    .replace(/(\d)[\s,-]+(?:apto?|ap|apartamento|casa|bloco|bl|sala|loja|fundos|frente|sobrado|cj|conjunto|andar)\b.*$/i, "$1")
     .replace(/\s+/g, " ").trim().replace(/[,;\-\s]+$/, "");
 }
 
@@ -373,12 +421,19 @@ function planRoute(M, from, pending, e){
   return ou.concat(on).map(i => byIdx[i]);
 }
 
-function wazeLink(p){ return "https://waze.com/ul?ll=" + p.lat + "," + p.lon + "&navigate=yes&zoom=17"; }
-function mapsLink(p){ return "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + p.lat + "," + p.lon; }
+// Se só achei a rua (sem o número), o pino cai no meio da rua. Aí o Waze/Google procuram pelo texto do endereço.
+function byText(p){ return !!(p.approx && p.text); }
+function placeText(p){ return byText(p) ? p.text + ", " + CITY + " - SP, Brasil" : p.lat + "," + p.lon; }
+function wazeTextLink(text){ return "https://waze.com/ul?q=" + encodeURIComponent(text + ", " + CITY + " SP") + "&navigate=yes"; }
+function wazeLink(p){
+  if(byText(p)) return "https://waze.com/ul?q=" + encodeURIComponent(p.text + ", " + CITY + " SP") + "&ll=" + p.lat + "," + p.lon + "&navigate=yes";
+  return "https://waze.com/ul?ll=" + p.lat + "," + p.lon + "&navigate=yes&zoom=17";
+}
+function mapsLink(p){ return "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + encodeURIComponent(placeText(p)); }
 function mapsRoute(points, origin){
   const dest = points[points.length-1];
-  const wps = points.slice(0, -1).map(p => p.lat + "," + p.lon).join("|");
-  let u = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + dest.lat + "," + dest.lon;
+  const wps = points.slice(0, -1).map(placeText).join("|");
+  let u = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + encodeURIComponent(placeText(dest));
   if(origin) u += "&origin=" + origin.lat + "," + origin.lon;
   if(wps) u += "&waypoints=" + encodeURIComponent(wps);
   return u;
@@ -451,40 +506,70 @@ async function pedir(url){
   throw new Error("o mapa tá ocupado, tenta de novo daqui a pouco");
 }
 
-async function nom(params){
+const CENTRO = {lat:-22.2108, lon:-49.6509};
+
+function rotulo(rua, num, bairro){
+  const a = [rua ? rua + (num ? ", " + num : "") : "", bairro].filter(Boolean);
+  return a.join(" – ");
+}
+
+// opts.wide: sem a caixa da cidade (pega distritos e sítios), mas só aceita até 30 km do centro
+async function nom(params, opts){
+  opts = opts || {};
   const u = new URL("https://nominatim.openstreetmap.org/search");
-  const all = Object.assign({format:"jsonv2", limit:1, addressdetails:1, countrycodes:"br", bounded:1, viewbox:VIEWBOX, "accept-language":"pt-BR"}, params);
+  const base = {format:"jsonv2", limit:5, addressdetails:1, countrycodes:"br", "accept-language":"pt-BR"};
+  if(!opts.wide){ base.bounded = 1; base.viewbox = VIEWBOX; }
+  const all = Object.assign(base, params);
   Object.keys(all).forEach(k => u.searchParams.set(k, all[k]));
   const j = await pedir(u.toString());
-  if(!j.length) return null;
-  return {lat:+j[0].lat, lon:+j[0].lon, hasNumber: !!(j[0].address && j[0].address.house_number)};
+  const ok = j.filter(x => hav(CENTRO, {lat:+x.lat, lon:+x.lon}) <= (opts.wide ? 30 : 20));
+  if(!ok.length) return null;
+  const b = ok.find(x => x.address && x.address.house_number) || ok[0];
+  const a = b.address || {};
+  return {lat:+b.lat, lon:+b.lon, hasNumber: !!a.house_number,
+          label: rotulo(a.road || a.pedestrian || b.name, a.house_number, a.suburb || a.neighbourhood || a.quarter || a.city_district)};
 }
 
 async function photon(q){
   const u = new URL("https://photon.komoot.io/api/");
-  u.searchParams.set("q", q); u.searchParams.set("limit", "1");
-  u.searchParams.set("bbox", BBOX_PHOTON); u.searchParams.set("lat", "-22.2108"); u.searchParams.set("lon", "-49.6509");
+  u.searchParams.set("q", q); u.searchParams.set("limit", "5");
+  u.searchParams.set("bbox", BBOX_PHOTON); u.searchParams.set("lat", String(CENTRO.lat)); u.searchParams.set("lon", String(CENTRO.lon));
   const j = await pedir(u.toString());
-  const f = j.features && j.features[0];
+  const fs = (j.features || []).filter(f => f.geometry && f.geometry.coordinates);
+  const f = fs.find(x => x.properties && x.properties.housenumber) || fs[0];
   if(!f) return null;
-  return {lat:f.geometry.coordinates[1], lon:f.geometry.coordinates[0], hasNumber: !!(f.properties && f.properties.housenumber)};
+  const p = f.properties || {};
+  return {lat:f.geometry.coordinates[1], lon:f.geometry.coordinates[0], hasNumber: !!p.housenumber,
+          label: rotulo(p.street || p.name, p.housenumber, p.district || p.locality)};
 }
 
+// tenta do mais exato pro mais frouxo; tudo que não bate o número exato fica marcado como aproximado
 async function buscar(text){
   if(/^https?:/i.test(text)) return null;
   const t = normalize(text), sp = splitNumber(t);
   const simples = sp ? sp.street + " " + sp.number : t;
+  const sufixo = ", " + CITY + ", SP, Brasil";
+  const nucleo = sp ? coreName(sp.street) : "";
+  // [provedor, forçar aproximado?, função]
   const passos = [];
-  if(sp) passos.push(["nom", () => nom({street: sp.number + " " + sp.street, city: CITY, state: "São Paulo", country: "Brazil"})]);
-  passos.push(["nom", () => nom({q: simples + ", " + CITY + ", SP, Brasil"})]);
-  passos.push(["photon", () => photon(simples + " " + CITY + " SP")]);
+  if(sp) passos.push(["nom", false, () => nom({street: sp.number + " " + sp.street, city: CITY, state: "São Paulo", country: "Brazil"})]);
+  passos.push(["nom", false, () => nom({q: simples + sufixo})]);
+  passos.push(["photon", false, () => photon(simples + " " + CITY + " SP")]);
+  if(sp){
+    passos.push(["nom", true, () => nom({street: sp.street, city: CITY, state: "São Paulo", country: "Brazil"})]);
+    if(nucleo && nucleo.toLowerCase() !== sp.street.toLowerCase()){
+      passos.push(["nom", true, () => nom({q: nucleo + sufixo})]);
+      passos.push(["photon", true, () => photon(nucleo + " " + CITY + " SP")]);
+    }
+  }
+  passos.push(["nom", !!sp, () => nom({q: (sp ? sp.street : t) + sufixo}, {wide:true})]);
   let respondeu = false, ultimoErro = null;
-  for(const [prov, fn] of passos){
+  for(const [prov, forcaAprox, fn] of passos){
     if(prov === "nom" && !useNom) continue;
     try{
       const r = await fn();
       respondeu = true;
-      if(r) return {lat:r.lat, lon:r.lon, approx: !!sp && !r.hasNumber};
+      if(r) return {lat:r.lat, lon:r.lon, label:r.label || "", approx: !!sp && (forcaAprox || !r.hasNumber)};
     }catch(e){
       ultimoErro = e;
       if(prov === "nom") useNom = false;   // se o Nominatim falhou, não insiste nele nessa rodada
@@ -559,7 +644,7 @@ async function calcular(){
     for(let i = 0; i < lines.length; i++){
       setStatus("Achando endereços… " + (i+1) + "/" + lines.length);
       const g = await geocode(lines[i].text);
-      if(g) found.push({id:uid(), text:lines[i].text, lat:g.lat, lon:g.lon, approx:!!g.approx, done:false, urgent:lines[i].urgent});
+      if(g) found.push({id:uid(), text:lines[i].text, lat:g.lat, lon:g.lon, approx:!!g.approx, label:g.label || "", done:false, urgent:lines[i].urgent});
       else failed.push(lines[i].text);
     }
     if(saida.falhou) failed.unshift("(saída) " + $("start").value.trim());
@@ -640,7 +725,7 @@ async function adicionar(raw){
     for(let i = 0; i < linhas.length; i++){
       setAddStatus("Achando endereço… " + (i+1) + "/" + linhas.length);
       const g = await geocode(linhas[i].text);
-      if(g) found.push({id:uid(), text:linhas[i].text, lat:g.lat, lon:g.lon, approx:!!g.approx, done:false, urgent:linhas[i].urgent});
+      if(g) found.push({id:uid(), text:linhas[i].text, lat:g.lat, lon:g.lon, approx:!!g.approx, label:g.label || "", done:false, urgent:linhas[i].urgent});
       else failed.push(linhas[i].text);
     }
     if(!found.length){
@@ -734,7 +819,8 @@ function render(){
       const depois = pending.length > 1;
       h += '<div class="tag">Parada ' + (feitas + 1) + ' de ' + stops.length + ' · faltam ' + pending.length + ' · ~' + km.toFixed(1) + ' km</div>' +
         '<div class="addr">' + (next.urgent ? '<span class="urg">⚡ </span>' : "") + esc(next.text) + '</div>' +
-        (next.approx ? '<div class="box">Localização aproximada (só a rua).</div>' : "") +
+        (next.label ? '<div class="found">📍 ' + esc(next.label) + '</div>' : "") +
+        (next.approx ? '<div class="box">Só achei a rua, sem o número. O ' + navNome + ' vai procurar pelo endereço escrito.</div>' : "") +
         '<div class="btns"><a class="btn pri" href="' + navLink(next) + '" target="_blank" rel="noopener">Navegar (' + navNome + ')</a></div>' +
         '<button type="button" class="ok big" data-act="' + (depois ? "donenext" : "done") + '" data-id="' + next.id + '">' + (depois ? "Entregue ✓ e ir pra próxima" : "Entregue ✓") + '</button>' +
         (depois ? '<div class="depois">Depois: ' + esc(pending[1].text) + '</div>' : "") +
@@ -753,7 +839,7 @@ function render(){
        '<br><span class="foot">' + (state.road ? "Calculado pelas ruas, sem contar trânsito." : "Sem o mapa de ruas agora: estimei em linha reta, pode variar.") + '</span></p>' +
        '<button type="button" data-act="race">🏍️ Modo corrida</button></div>';
   if(state.failed && state.failed.length){
-    h += '<div class="box"><b>Não achei ' + state.failed.length + ':</b><ul>' + state.failed.map(f => "<li>" + esc(f) + "</li>").join("") + '</ul>Corrige lá em cima e calcula de novo (os que já achei não buscam outra vez).</div>';
+    h += '<div class="box"><b>Não achei ' + state.failed.length + ':</b><ul>' + state.failed.map(f => "<li>" + esc(f) + (/^\(sa[ií]da\)/.test(f) ? "" : ' · <a href="' + wazeTextLink(f) + '" target="_blank" rel="noopener">tentar direto no Waze</a>') + "</li>").join("") + '</ul>Corrige lá em cima e calcula de novo (os que já achei não buscam outra vez).</div>';
   }
   if(approxN){
     h += '<div class="box">' + approxN + ' com localização aproximada (achei a rua, mas não o número). ' + (prefs.learn ? "Quando você marcar entregue eu aprendo o ponto certo pelo GPS." : "") + '</div>';
@@ -764,7 +850,8 @@ function render(){
     const n = stops.indexOf(next) + 1;
     const depois = pending.length > 1;
     h += '<section class="card next"><div class="tag">Próxima · parada ' + n + '</div><div class="addr">' + (next.urgent ? '<span class="urg">⚡ </span>' : "") + esc(next.text) + '</div>' +
-      (next.approx ? '<div class="box">Localização aproximada (só a rua).</div>' : "") +
+      (next.label ? '<div class="found">📍 ' + esc(next.label) + '</div>' : "") +
+      (next.approx ? '<div class="box">Só achei a rua, sem o número. Waze e Google Maps vão procurar pelo endereço escrito.</div>' : "") +
       '<div class="btns"><a class="btn pri" href="' + wazeLink(next) + '" target="_blank" rel="noopener">Abrir no Waze</a>' +
       '<a class="btn" href="' + mapsLink(next) + '" target="_blank" rel="noopener">Google Maps</a></div>' +
       '<button type="button" class="ok big" data-act="' + (depois ? "donenext" : "done") + '" data-id="' + next.id + '">' + (depois ? "Entregue ✓ e ir pra próxima" : "Entregue ✓") + '</button>' +
@@ -777,7 +864,7 @@ function render(){
 
   let r = '<section class="card"><h2>Ordem das entregas</h2><ol>' + stops.map((s, i) =>
     '<li class="stop' + (s.done ? " done" : "") + '"><span class="n">' + (i+1) + '</span>' +
-    '<div class="t">' + (s.urgent ? '<span class="urg">⚡ </span>' : "") + esc(s.text) + (s.approx ? "<small>aprox. (só a rua)</small>" : "") + '</div>' +
+    '<div class="t">' + (s.urgent ? '<span class="urg">⚡ </span>' : "") + esc(s.text) + (s.label ? '<small class="found">📍 ' + esc(s.label) + '</small>' : "") + (s.approx ? "<small>aprox. (só a rua)</small>" : "") + '</div>' +
     '<div class="acts"><a class="btn" href="' + wazeLink(s) + '" target="_blank" rel="noopener" aria-label="Waze">Waze</a>' +
     (s.done ? "" : '<button type="button" class="' + (s.urgent ? "on" : "") + '" data-act="urgent" data-id="' + s.id + '" aria-label="Urgente">⚡</button>') +
     '<button type="button" data-act="' + (s.done ? "undo" : "done") + '" data-id="' + s.id + '" aria-label="' + (s.done ? "Desfazer" : "Marcar entregue") + '">' + (s.done ? "↺" : "✓") + '</button>' +
